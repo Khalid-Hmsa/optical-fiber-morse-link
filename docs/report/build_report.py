@@ -381,8 +381,11 @@ set_font(p.add_run("SUBMITTED BY:"), BODY, 12, MID)
 team = [["KHALID HAMED MOHAMMED ELSAYED ABDULLAH", "5L-TH1", "4230575", "2020"],
         ["ABDULRAHMAN HASSAN KHAMEES SHARAWY", "5L-TH2", "4230758", "2020"],
         ["KIROLLOS JOESPH GIRGIS NASEEF", "5L-TH2", "4230078", "2020"],
-        ["AHMED AZOOZ AHMED MOHAMED", "5L-TH1", "4200749", "2018"],
-        ] + [[None, None, None, None] for _ in range(3)]
+        ["AHMED AZOUZ AHMED MOHAMED", "5L-T3", "4200749", "2018"],
+        ["KHALID SAYED MOHAMED SAYED ASHOUR", "5L-TH2", "4230155", "2020"],
+        ["SHAFYQ SALEH AHMED SHAFYQ", "5L-TH1", "4230858", "2020"],
+        ["MOHAMED HASSAN AHMED ISMAIL", "5L-TH1", "4230716", "2020"],
+        ]
 tt = doc.add_table(rows=1 + len(team), cols=4)
 tt.alignment = WD_TABLE_ALIGNMENT.CENTER
 table_borders(tt)
