@@ -1,0 +1,421 @@
+/*
+  Optical Fiber Morse Code Transmitter
+  Arduino Uno
+
+  Morse Input       : Push Button D2
+  Laser Output      : Pin 8
+  Channel Coding    : Extended Hamming (13,8)
+  Modulation        : OOK
+
+  Frame Structure:
+  Preamble : 0xAA (8 bits)
+  Sync     : 0xD3 (8 bits)
+  Data     : Hamming (13,8)
+
+  Total Frame = 29 bits
+  Bit Duration = 10 ms
+  Bit Rate = 100 bits/second
+
+  Button:
+  Short press (< 400 ms)  = DOT
+  Medium press (< 2000 ms) = DASH
+  Long press (>= 2000 ms) = WORD SPACE
+*/
+
+
+// =====================================
+// 1. Pin Configuration and Constants
+// =====================================
+
+#define BUTTON_PIN 2
+#define LASER_PIN 8
+
+#define DOT_DASH_THRESHOLD 400
+#define CHARACTER_GAP 1500
+#define WORD_SPACE_PRESS 2000
+#define DEBOUNCE_TIME 30
+
+#define BIT_DURATION_US 10000
+
+
+// =====================================
+// 2. Global Variables
+// =====================================
+
+String morseInput = "";
+String decodedText = "";
+
+int rawButtonState = HIGH;
+int stableButtonState = HIGH;
+
+unsigned long pressStartTime = 0;
+unsigned long lastReleaseTime = 0;
+unsigned long lastDebounceTime = 0;
+
+
+// =====================================
+// 3. Morse Code Table: A-Z and 0-9
+// =====================================
+
+const char* morseTable[] = {
+  ".-", "-...", "-.-.", "-..", ".", "..-.", "--.",
+  "....", "..", ".---", "-.-", ".-..", "--", "-.",
+  "---", ".--.", "--.-", ".-.", "...", "-", "..-",
+  "...-", ".--", "-..-", "-.--", "--..",
+  "-----", ".----", "..---", "...--", "....-",
+  ".....", "-....", "--...", "---..", "----."
+};
+
+const char characters[] =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+
+// =====================================
+// 4. Morse Decoder
+// =====================================
+
+char decodeMorse(String code) {
+
+  for (int i = 0; i < 36; i++) {
+
+    if (code == morseTable[i]) {
+      return characters[i];
+    }
+
+  }
+
+  return '\0';
+}
+
+
+// =====================================
+// 5. Extended Hamming (13,8) Encoder
+// =====================================
+
+// Codeword positions:
+// 1,2,4,8 = Hamming parity bits
+// 3,5,6,7,9,10,11,12 = Data bits
+// 13 = Overall parity bit
+
+void hammingEncoder(byte data, byte codeword[13]) {
+
+  for (int i = 0; i < 13; i++) {
+    codeword[i] = 0;
+  }
+
+  const byte dataPositions[8] = {
+    3, 5, 6, 7, 9, 10, 11, 12
+  };
+
+  // Insert 8 ASCII data bits (MSB first)
+
+  for (int i = 0; i < 8; i++) {
+
+    codeword[dataPositions[i] - 1] =
+      (data >> (7 - i)) & 1;
+
+  }
+
+  // Calculate Hamming parity bits
+
+  const byte parityPositions[4] = {
+    1, 2, 4, 8
+  };
+
+  for (int p = 0; p < 4; p++) {
+
+    byte parityPosition = parityPositions[p];
+    byte parity = 0;
+
+    for (int position = 1; position <= 12; position++) {
+
+      if ((position & parityPosition) &&
+          position != parityPosition) {
+
+        parity ^= codeword[position - 1];
+
+      }
+
+    }
+
+    codeword[parityPosition - 1] = parity;
+
+  }
+
+  // Calculate overall parity bit (position 13)
+
+  byte overallParity = 0;
+
+  for (int i = 0; i < 12; i++) {
+    overallParity ^= codeword[i];
+  }
+
+  codeword[12] = overallParity;
+
+}
+
+
+// =====================================
+// 6. OOK Transmission
+// =====================================
+
+void sendBit(byte bitValue) {
+
+  digitalWrite(LASER_PIN,
+               bitValue ? HIGH : LOW);
+
+  delayMicroseconds(BIT_DURATION_US);
+
+}
+
+
+void sendByte(byte value) {
+
+  for (int i = 7; i >= 0; i--) {
+
+    byte bitValue = (value >> i) & 1;
+
+    sendBit(bitValue);
+
+  }
+
+}
+
+
+// =====================================
+// 7. Send Complete Character Frame
+// =====================================
+
+void transmitCharacter(char character) {
+
+  byte asciiValue = (byte)character;
+
+  byte codeword[13];
+
+  // Channel Encoding
+
+  hammingEncoder(asciiValue, codeword);
+
+
+  // Display information on Serial Monitor
+
+  Serial.println("------------------------");
+
+  Serial.print("Character: ");
+  Serial.println(character);
+
+  Serial.print("ASCII: ");
+
+  for (int i = 7; i >= 0; i--) {
+    Serial.print((asciiValue >> i) & 1);
+  }
+
+  Serial.println();
+
+  Serial.print("Hamming Codeword: ");
+
+  for (int i = 0; i < 13; i++) {
+    Serial.print(codeword[i]);
+  }
+
+  Serial.println();
+
+
+  // Send Preamble
+
+  sendByte(0xAA);
+
+  // Send Synchronization Byte
+
+  sendByte(0xD3);
+
+  // Send Hamming Codeword
+
+  for (int i = 0; i < 13; i++) {
+    sendBit(codeword[i]);
+  }
+
+  // Laser OFF between frames
+
+  digitalWrite(LASER_PIN, LOW);
+
+  delay(100);
+
+}
+
+
+// =====================================
+// 8. Process Morse Input
+// =====================================
+
+void processMorseCharacter() {
+
+  if (morseInput.length() == 0) {
+    return;
+  }
+
+  char decodedCharacter = decodeMorse(morseInput);
+
+  Serial.print("Morse Input: ");
+  Serial.println(morseInput);
+
+  if (decodedCharacter != '\0') {
+
+    // Add decoded letter to the text
+
+    decodedText += decodedCharacter;
+
+    Serial.print("Decoded Character: ");
+    Serial.println(decodedCharacter);
+
+    Serial.print("Your Text: ");
+    Serial.println(decodedText);
+
+    // Transmit using Extended Hamming (13,8)
+
+    transmitCharacter(decodedCharacter);
+
+  }
+
+  else {
+
+    Serial.println("Invalid Morse Code!");
+
+  }
+
+  morseInput = "";
+
+}
+
+
+// =====================================
+// 9. Arduino Setup
+// =====================================
+
+void setup() {
+
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+
+  pinMode(LASER_PIN, OUTPUT);
+
+  digitalWrite(LASER_PIN, LOW);
+
+  Serial.begin(9600);
+
+  Serial.println("Optical Fiber Transmitter Ready");
+  Serial.println("Short press = DOT");
+  Serial.println("Medium press = DASH");
+  Serial.println("Long press = WORD SPACE");
+
+}
+
+
+// =====================================
+// 10. Main Loop
+// =====================================
+
+void loop() {
+
+  int reading = digitalRead(BUTTON_PIN);
+
+  // Detect any change in button reading
+
+  if (reading != rawButtonState) {
+
+    lastDebounceTime = millis();
+
+    rawButtonState = reading;
+
+  }
+
+  // Wait until button state is stable
+
+  if (millis() - lastDebounceTime >= DEBOUNCE_TIME) {
+
+    if (rawButtonState != stableButtonState) {
+
+      stableButtonState = rawButtonState;
+
+      // Button pressed
+
+      if (stableButtonState == LOW) {
+
+        pressStartTime = millis();
+
+      }
+
+      // Button released
+
+      else {
+
+        unsigned long pressDuration =
+          millis() - pressStartTime;
+
+        // Short press = DOT
+
+        if (pressDuration < DOT_DASH_THRESHOLD) {
+
+          morseInput += ".";
+
+          Serial.println("DOT");
+
+        }
+
+        // Medium press = DASH
+
+        else if (pressDuration < WORD_SPACE_PRESS) {
+
+          morseInput += "-";
+
+          Serial.println("DASH");
+
+        }
+
+        // Long press = WORD SPACE
+
+        else {
+
+          // Process pending Morse character first
+
+          if (morseInput.length() > 0) {
+
+            processMorseCharacter();
+
+          }
+
+          // Add space between words
+
+          if (decodedText.length() > 0 &&
+              decodedText.charAt(decodedText.length() - 1) != ' ') {
+
+            decodedText += " ";
+
+            Serial.println("WORD SPACE");
+
+            Serial.print("Your Text: ");
+            Serial.println(decodedText);
+
+          }
+
+        }
+
+        lastReleaseTime = millis();
+
+      }
+
+    }
+
+  }
+
+
+  // Finish current Morse character after CHARACTER_GAP
+
+  if (morseInput.length() > 0 &&
+      stableButtonState == HIGH &&
+      millis() - lastReleaseTime >= CHARACTER_GAP) {
+
+    processMorseCharacter();
+
+  }
+
+}

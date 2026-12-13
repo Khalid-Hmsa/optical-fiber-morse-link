@@ -1,0 +1,10 @@
+.pio/
+__pycache__/
+*.pyc
+build/
+
+*.lnk
+~$*
+
+# course material and other reports: kept locally, not published
+docs/reference/

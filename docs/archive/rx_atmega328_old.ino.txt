@@ -1,0 +1,320 @@
+/*
+  Optical Fiber Morse Code Receiver
+  Custom ATmega328P kit (16 MHz, Arduino Uno bootloader)
+
+  Photodetector Input : PB0  (Arduino D8, chip pin 14)
+  Channel Decoding    : Extended Hamming (13,8)  -> corrects 1 error,
+                                                    detects 2 errors
+  Demodulation        : OOK  (light = 1, no light = 0)
+  Display             : LCD 16x2 (same wiring/library as the kit docs)
+
+  Frame Structure (must match the transmitter):
+  Preamble : 0xAA (8 bits)
+  Sync     : 0xD3 (8 bits)
+  Data     : Hamming (13,8) codeword, position 1 sent first
+
+  Total Frame = 29 bits
+  Bit Duration = 10 ms
+  Bit Rate = 100 bits/second
+
+  LCD:
+  Row 0 : Morse of the last character, the character,
+          F = corrected errors, E = dropped frames
+  Row 1 : Received text (typewriter style)
+
+  NOTE: A raw 0.3 V signal is below the digital HIGH level (3 V), so PB0
+  needs a comparator in front of it (LM393, reference ~0.15 V).
+  Without a comparator: set RX_USE_ADC to 1 and wire the signal to A0 (PC0).
+*/
+
+#include <LiquidCrystal.h>
+
+
+// =====================================
+// 1. Pin Configuration and Constants
+// =====================================
+
+#define RX_USE_ADC        0        // 0 = digital PB0, 1 = ADC on A0 (PC0)
+#define RX_ACTIVE_LOW     0        // 1 if the front-end inverts the signal
+#define ADC_THRESHOLD     140      // 140/1023 * 1.1 V = ~0.15 V (half of 0.3 V)
+
+#define BIT_DURATION_US   10000UL  // must match the transmitter
+#define PREAMBLE_BYTE     0xAA
+#define SYNC_BYTE         0xD3
+#define SYNC_SEARCH_BITS  24       // give up if sync not found within this
+#define CODEWORD_BITS     13
+
+// LCD pins (from the kit documentation)
+const int rs = 2, en = 3, d4 = 4, d5 = 5, d6 = 6, d7 = 7;
+LiquidCrystal lcd(rs, en, d4, d5, d6, d7);
+
+
+// =====================================
+// 2. Global Variables
+// =====================================
+
+int cursorPos = 0;
+unsigned int correctedCount = 0;   // single errors fixed by Hamming
+unsigned int droppedCount   = 0;   // double errors / lost sync
+
+
+// =====================================
+// 3. Morse Code Table: A-Z and 0-9
+// =====================================
+
+const char* const morseTable[] = {
+  ".-", "-...", "-.-.", "-..", ".", "..-.", "--.",
+  "....", "..", ".---", "-.-", ".-..", "--", "-.",
+  "---", ".--.", "--.-", ".-.", "...", "-", "..-",
+  "...-", ".--", "-..-", "-.--", "--..",
+  "-----", ".----", "..---", "...--", "....-",
+  ".....", "-....", "--...", "---..", "----."
+};
+
+const char characters[] =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+// Character -> Morse string (for the LCD). NULL if not in the table.
+const char* charToMorse(char c) {
+  for (int i = 0; i < 36; i++) {
+    if (characters[i] == c) return morseTable[i];
+  }
+  return NULL;
+}
+
+
+// =====================================
+// 4. Physical Layer (OOK Reception)
+// =====================================
+
+// Read the line: 1 = light pulse, 0 = no light
+static inline uint8_t readLine(void) {
+#if RX_USE_ADC
+  uint8_t v = (analogRead(A0) > ADC_THRESHOLD);
+#else
+  uint8_t v = (PINB & (1 << PINB0)) ? 1 : 0;   // direct register read of PB0
+#endif
+#if RX_ACTIVE_LOW
+  v ^= 1;
+#endif
+  return v;
+}
+
+// Busy-wait until an absolute micros() time (overflow safe)
+static void waitUntil(unsigned long t) {
+  while ((long)(micros() - t) < 0) { }
+}
+
+// Sample 3 times around the middle of a bit and take the majority
+static uint8_t lastLevel = 0;
+
+static uint8_t sampleBit(unsigned long mid) {
+  const unsigned long d = BIT_DURATION_US / 8;
+  waitUntil(mid - d); uint8_t a = readLine();
+  waitUntil(mid);     uint8_t b = readLine();
+  waitUntil(mid + d); uint8_t c = readLine();
+  lastLevel = c;
+  return (uint8_t)((a + b + c) >= 2);
+}
+
+// Read the next bit. While waiting, watch for a 0->1 / 1->0 edge: an edge
+// marks a bit boundary, so the sampling point is re-centred on it.
+// This keeps RX locked to TX even if the two clocks differ by a few %.
+static uint8_t sampleNextBit(unsigned long *mid) {
+  const unsigned long d = BIT_DURATION_US / 8;
+  unsigned long target = *mid + BIT_DURATION_US;     // nominal next middle
+
+  while ((long)(micros() - (target - d)) < 0) {
+    uint8_t v = readLine();
+    if (v != lastLevel) {                            // edge = bit boundary
+      lastLevel = v;
+      target = micros() + BIT_DURATION_US / 2;
+    }
+  }
+
+  *mid = target;
+  return sampleBit(target);
+}
+
+/*
+  Receive one frame.
+  1) Wait for idle (0), then the first rising edge (preamble starts with 1)
+  2) Sample at the middle of every bit (re-centred on every edge),
+     shifting into a register, until the last 8 bits equal SYNC 0xD3
+  3) Read the 13-bit Hamming codeword
+  Returns: 1 = codeword received, 0 = noise glitch, -1 = lost sync
+*/
+static int receiveFrame(uint8_t codeword[CODEWORD_BITS]) {
+
+  while (readLine() == 1) { }          // wait for idle
+  while (readLine() == 0) { }          // wait for rising edge
+
+  unsigned long mid = micros() + BIT_DURATION_US / 2;
+
+  if (sampleBit(mid) == 0) return 0;   // short glitch, not a preamble
+
+  uint8_t shiftReg = 1;
+  uint8_t bitCount = 1;
+  bool synced = false;
+
+  while (bitCount < SYNC_SEARCH_BITS) {
+    shiftReg = (uint8_t)((shiftReg << 1) | sampleNextBit(&mid));
+    bitCount++;
+    if (bitCount >= 8 && shiftReg == SYNC_BYTE) {
+      synced = true;
+      break;
+    }
+  }
+
+  if (!synced) return -1;
+
+  for (int i = 0; i < CODEWORD_BITS; i++) {
+    codeword[i] = sampleNextBit(&mid);
+  }
+
+  return 1;
+}
+
+
+// =====================================
+// 5. Extended Hamming (13,8) Decoder
+// =====================================
+
+// Codeword positions:
+// 1,2,4,8 = Hamming parity bits
+// 3,5,6,7,9,10,11,12 = Data bits (MSB first)
+// 13 = Overall parity bit
+//
+// Returns: 0 = no error, 1 = single error corrected,
+//          2 = double error detected (uncorrectable)
+
+uint8_t hammingDecoder(uint8_t codeword[CODEWORD_BITS], uint8_t *data) {
+
+  // Syndrome = XOR of the positions (1..12) that hold a 1
+  uint8_t syndrome = 0;
+  for (int position = 1; position <= 12; position++) {
+    if (codeword[position - 1]) syndrome ^= position;
+  }
+
+  // Overall parity over all 13 bits (should be 0)
+  uint8_t overallParity = 0;
+  for (int i = 0; i < 13; i++) overallParity ^= codeword[i];
+
+  uint8_t status = 0;
+
+  if (overallParity == 1) {
+    // Odd number of errors -> assume a single error
+    if (syndrome >= 1 && syndrome <= 12) {
+      codeword[syndrome - 1] ^= 1;     // flip the wrong bit
+    }
+    else if (syndrome > 12) {
+      return 2;                        // points outside the codeword
+    }
+    // syndrome == 0 -> error was in the overall parity bit only
+    status = 1;
+  }
+  else if (syndrome != 0) {
+    return 2;                          // even parity + syndrome = 2 errors
+  }
+
+  // Extract the 8 data bits
+  const uint8_t dataPositions[8] = { 3, 5, 6, 7, 9, 10, 11, 12 };
+  uint8_t value = 0;
+  for (int i = 0; i < 8; i++) {
+    value = (uint8_t)((value << 1) | codeword[dataPositions[i] - 1]);
+  }
+
+  *data = value;
+  return status;
+}
+
+
+// =====================================
+// 6. LCD Functions
+// =====================================
+
+void clearBottomLine() {
+  lcd.setCursor(0, 1);
+  lcd.print("                ");
+  lcd.setCursor(0, 1);
+}
+
+void printCharacter(char c) {          // same logic as the kit docs
+  if (cursorPos >= 16) {
+    clearBottomLine();
+    cursorPos = 0;
+  }
+  lcd.setCursor(cursorPos, 1);
+  lcd.print(c);
+  cursorPos++;
+}
+
+// Row 0 example: "-.-   K  F0 E0"
+void showStatus(const char *morse, char c) {
+  char line[17];
+  snprintf(line, sizeof line, "%-5s %c F%u E%u",
+           morse ? morse : "", c, correctedCount, droppedCount);
+  lcd.setCursor(0, 0);
+  lcd.print(line);
+  for (int i = strlen(line); i < 16; i++) lcd.print(' ');
+}
+
+
+// =====================================
+// 7. Arduino Setup
+// =====================================
+
+void setup() {
+
+#if RX_USE_ADC
+  analogReference(INTERNAL);           // 1.1 V reference
+  analogRead(A0);                      // first reading after change is junk
+#else
+  DDRB  &= ~(1 << DDB0);               // PB0 = input
+  PORTB &= ~(1 << PORTB0);             // no pull-up (idle = 0)
+#endif
+
+  lcd.begin(16, 2);
+  lcd.clear();
+  lcd.print("Fiber RX Ready");
+  lcd.setCursor(0, 1);
+}
+
+
+// =====================================
+// 8. Main Loop
+// =====================================
+
+void loop() {
+
+  uint8_t codeword[CODEWORD_BITS];
+
+  int result = receiveFrame(codeword);
+
+  if (result == 0) return;             // ignore glitches
+
+  if (result < 0) {                    // lost sync
+    droppedCount++;
+    showStatus("", '!');
+    return;
+  }
+
+  // Channel decoding
+  uint8_t data;
+  uint8_t status = hammingDecoder(codeword, &data);
+
+  if (status == 2) {                   // 2 errors: cannot correct
+    droppedCount++;
+    showStatus("", '#');
+    return;
+  }
+  if (status == 1) correctedCount++;
+
+  // Source decoding: ASCII -> character, and look up its Morse code
+  char c = (char)data;
+  const char *morse = charToMorse(c);
+  if (morse == NULL && c != ' ') c = '?';
+
+  showStatus(morse, c);
+  printCharacter(c);
+}

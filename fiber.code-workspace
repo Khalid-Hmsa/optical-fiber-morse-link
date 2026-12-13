@@ -1,0 +1,8 @@
+{
+  "folders": [
+    { "name": "RX board (receiver)", "path": "firmware/rx_atmega328" },
+    { "name": "TX Uno (transmitter)", "path": "firmware/tx_morse_uno" },
+    { "name": "Project root (docs, software)", "path": "." }
+  ],
+  "settings": {}
+}
