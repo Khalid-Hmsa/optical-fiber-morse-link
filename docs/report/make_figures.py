@@ -70,7 +70,7 @@ def block_diagram():
     ax.text(54.8, 56.6, "Arduino Uno (ATmega328P)", ha="center", color=GREY, fontsize=8.5, style="italic")
 
     box(ax, 2, 46, 18, 9, "Push button", "Morse key\n(dots and dashes)")
-    box(ax, 2, 37, 18, 7.5, "PC control panel", "text / .txt file")
+    box(ax, 2, 37, 18, 7.5, "PC control panel", "text / file / camera")
     box(ax, 27, 39, 17, 14, "Source byte", "Morse  -> 1xxxxxxx\nASCII  -> 0xxxxxxx")
     box(ax, 47, 39, 17, 14, "Hamming (7,4)\nencoder", "1 byte -> 2 x 4 bits\n-> 2 x 7-bit codewords")
     box(ax, 67, 39, 16, 14, "Framing +\nOOK", "start bit + 14 bits\n+ 3 idle bits, 100 bit/s")
@@ -323,8 +323,38 @@ def morse_byte():
     ax.text(73, 0.3, ". -", fontsize=8.5, color=GREY, ha="center")
     save(fig, "fig_morse_byte.png")
 
+# ------------------------------------------------------------------ 7. camera -> OCR -> link
+
+
+def ocr_pipeline():
+    fig, ax = plt.subplots(figsize=(13, 4.0))
+    ax.set_xlim(0, 130)
+    ax.set_ylim(2, 46)
+    ax.axis("off")
+    ax.add_patch(Rectangle((19, 17), 80, 28, fc=PALE, ec="none"))
+    ax.text(59, 42.6, "RapidOCR  (PP-OCR models in ONNX format, run by onnxruntime on the laptop CPU)",
+            ha="center", color=GREY, fontsize=8.8, style="italic")
+    box(ax, 1, 20, 15.5, 16, "Laptop camera", "OpenCV\n640 x 480 colour\nframe (BGR)")
+    box(ax, 21, 20, 17, 16, "1. Text detection", "DBNet: probability\nmap of 'text' pixels\n-> boxes around lines")
+    box(ax, 41.5, 20, 17, 16, "2. Crop + rotate", "each box is cut out\nand straightened\nto a fixed height")
+    box(ax, 62, 20, 17, 16, "3. Direction", "classifier: is the\nline upside down?\n(0° / 180°)")
+    box(ax, 82, 20, 15.5, 16, "4. Recognition", "CRNN/SVTR network\n+ CTC decoding\n-> characters")
+    box(ax, 102, 20, 13.5, 16, "Check / edit", "user corrects\nmisread letters")
+    box(ax, 119, 20, 10.5, 16, "Send", "same path\nas a .txt\nfile")
+    for x1, x2 in [(16.5, 21), (38, 41.5), (58.5, 62), (79, 82), (97.5, 102), (115.5, 119)]:
+        arrow(ax, x1, 28, x2, 28)
+    ax.text(120, 18.2, "ASCII bytes -> Hamming (7,4)\n-> laser -> fiber -> receiver",
+            ha="center", va="top", fontsize=8.2, color=RED, linespacing=1.25)
+    ax.text(59, 11, "Capture freezes one frame; the four OCR steps run in a background thread "
+            "(about 2 s on this laptop, 4 s the first time while the models load).",
+            ha="center", fontsize=9, color=DARK)
+    ax.text(59, 6, "Output: a list of text lines with a confidence score each, top to bottom.",
+            ha="center", fontsize=9, color=GREY)
+    save(fig, "fig_ocr_pipeline.png")
+
 
 if __name__ == "__main__":
+    ocr_pipeline()
     block_diagram()
     fiber_structure()
     tx_circuit()

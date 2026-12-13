@@ -440,12 +440,13 @@ para("Optical fiber carries most of the world's data because light in a glass co
      "standard connectors, a photodetector and a receiver that decodes and corrects the data.")
 para("The user can send data in two ways. A **push button** works as a Morse key: the dots and dashes are "
      "sent exactly as they were keyed, and the receiver turns them into a letter. A **PC control panel** sends "
-     "typed text or a whole .txt file as ASCII characters. Every byte is protected with the **Hamming (7,4)** "
+     "typed text, a whole .txt file, or text that its camera feature reads from a printed page, as "
+     "ASCII characters. Every byte is protected with the **Hamming (7,4)** "
      "code from the course's solved example, sent as laser pulses (on-off keying) through a **1 m OM3 "
      "multimode patch cord**, and shown on a 16x2 LCD and on the PC.")
 para("The report first gives the overall picture (Part 1), then the optical channel: the fiber, its "
      "numerical aperture, its modes, the connectors and why multimode fiber was chosen (Part 2). Part 3 "
-     "covers the circuits and Part 4 the protocol, including the Hamming code. Part 5 lists the tests.")
+     "covers the circuits, the PC control panel and its camera text reader, and Part 4 the protocol, including the Hamming code. Part 5 lists the tests.")
 
 # ------------------------------------------------------------------ part 1
 
@@ -643,6 +644,67 @@ para("A Python program (fiber_gui.py) connects to both boards at once. The trans
      "the estimated channel bit error rate, and a live light bar for alignment.")
 figure("fig_gui.png", 16.4, "PC control panel (shown here with simulated boards)")
 
+h("3.4 Reading Text from the Laptop Camera", 2)
+para("A third way to give the link something to send is to **show it a printed page**. The control panel "
+     "opens the laptop's camera, the user presses **Capture**, and a computer-vision program finds and reads "
+     "the text in the photo (optical character recognition, OCR). The text is shown in an editable box, so "
+     "a misread letter can be fixed, and **Send** passes it to the same code that sends a .txt file. From "
+     "that point on nothing is new: every character becomes an ASCII byte, two Hamming (7,4) codewords and "
+     "18 laser pulses, and it appears on the LCD and in the receiver's message box like typed text. The "
+     "firmware and the protocol were not changed.")
+para("No OCR was written from scratch. Two open-source libraries do the work (Table 7): **OpenCV** reads the "
+     "camera, and **RapidOCR** [9] reads the text. RapidOCR runs the PP-OCR models of the PaddleOCR project "
+     "[10], converted to the ONNX format, with onnxruntime on the laptop's processor. It installs with pip, "
+     "needs no internet connection and no separate program such as Tesseract, and reads printed English text "
+     "and digits well.")
+table("Software used for the camera feature", ["Library", "Job in this project", "Install"], [
+    ["OpenCV (opencv-python)", "opens the camera (DirectShow) and gives 640 x 480 colour frames", "pip install opencv-python"],
+    ["Pillow", "shows the live frames in the tkinter window", "pip install pillow"],
+    ["RapidOCR", "finds and reads the text in the captured frame", "pip install rapidocr"],
+    ["onnxruntime", "runs RapidOCR's neural networks on the CPU", "installed with RapidOCR"],
+], [4.2, 7.6, 4.6], size=9.5)
+
+h("3.5 How the Camera Text is Found and Read", 2)
+para("A colour image is a grid of numbers: 640 x 480 pixels, each with a blue, green and red value from 0 to "
+     "255. The program has to decide which pixels belong to letters, group them into lines and turn each "
+     "line into characters. PP-OCR does this in the stages of Figure 6, each one a small neural network "
+     "trained on a very large set of labelled text images:")
+bullets(["**Text detection (DBNet [11]).** A convolutional network looks at the whole picture and outputs a "
+         "map of the same size in which every pixel gets a probability of being part of text. The map is "
+         "turned into black and white with a threshold that the network also learns (differentiable "
+         "binarization), and the outline of each white region gives a box around one line of text. This is "
+         "the same idea as the receiver's light threshold, but applied to every pixel of an image.",
+         "**Crop and straighten.** Each box is cut out of the photo, rotated so that the line is horizontal "
+         "(the page does not have to be held straight) and scaled to a fixed height of 48 pixels.",
+         "**Direction.** A small classifier decides whether the line is upside down and, if it is, turns it "
+         "by 180°.",
+         "**Recognition (CRNN/SVTR [12]).** The line image is read from left to right as a sequence of narrow "
+         "columns. For every column the network gives the probability of each character, plus a 'blank' "
+         "meaning no new character. CTC decoding [13] keeps the most likely character of each column, "
+         "merges repeats and drops the blanks, so a run such as 'HH-EE-LL-LL-O' becomes 'HELLO'. Each line "
+         "also gets a confidence score between 0 and 1."])
+figure("fig_ocr_pipeline.png", 16.4, "From the camera to the fiber: the OCR stages inside RapidOCR")
+para("The lines come back from top to bottom. The control panel puts them in the text box, one per line; "
+     "when they are sent, a line break is sent between them with the /nl command, exactly as for a file. "
+     "The reading runs in a background thread so the window does not freeze. On this laptop it takes about "
+     "2 s per photo, and about 4 s the first time because the models are loaded then.")
+figure("fig_camera.png", 10.5, "Camera window after Capture: the photo and the text that was read from it "
+       "(a generated test photo of a printed page)")
+
+h("3.6 Camera Feature: Results and Limits", 2)
+para("The feature was tested with the laptop's real camera and with simulated boards: the camera opened at "
+     "640 x 480 and a captured frame was read. On the test photo of Figure 7, a printed page held at a slight "
+     "angle, all four lines were read correctly with confidence scores between 0.993 and 1.000, and the 71 "
+     "characters were sent through the simulated link at 5.5 characters/s (Figure 5). Sending camera text "
+     "through the real fiber uses exactly the same path as sending a file, which was tested on the hardware, "
+     "but it has not yet been tried on the real boards.")
+bullets(["Large, dark, printed text in good light works best. Handwriting, small print and glare from shiny "
+         "paper cause misread letters, which is why the text can be edited before it is sent.",
+         "Only plain ASCII can be sent over the link; any other character (for example an accented letter) "
+         "is sent as '?'.",
+         "Text is sent at the link's rate of about 5.5 characters/s, so a full page of 2000 characters takes "
+         "about 6 minutes. The camera saves the typing, not the transmission time."])
+
 # ------------------------------------------------------------------ part 4
 
 h("Part 4: The Protocol", 1)
@@ -651,7 +713,7 @@ para("The protocol decides what the bits on the fiber mean. It has three layers:
      "into light).")
 
 h("4.1 Source: Morse or ASCII", 2)
-para("Every character is one byte, and its top bit says what kind it is (Figure 6):")
+para("Every character is one byte, and its top bit says what kind it is (Figure 8):")
 bullets(["**Typed text (ASCII):** the normal 7-bit ASCII code, so the top bit is 0. 'A' = 0x41 = 0100 0001.",
          "**Keyed Morse:** the top bit is 1. The dots and dashes are written as bits (dot = 0, dash = 1) "
          "behind a *marker* 1 that shows where they start; the bits before the marker are 0. "
@@ -659,7 +721,7 @@ bullets(["**Typed text (ASCII):** the normal 7-bit ASCII code, so the top bit is
 figure("fig_morse_byte.png", 14.5, "The two kinds of byte")
 para("So Morse is really sent as Morse: the dots and dashes travel through the fiber, and the *receiver* "
      "looks them up and turns them into a letter. Up to six symbols fit, which covers all letters and "
-     "digits. The button timing is given in Table 7.")
+     "digits. The button timing is given in Table 8.")
 table("Morse key timing", ["Action on the button", "Meaning"], [
     ["Press shorter than 0.4 s", "dot"],
     ["Press between 0.4 s and 2 s", "dash"],
@@ -708,7 +770,7 @@ table("Syndrome table", ["Error pattern e₁…e₇", "Syndrome S₁S₂S₃", "
       first_bold=False, center=True)
 para("**6) Decoding.** The receiver computes S from the received word r. If S = 000 the codeword is "
      "accepted; otherwise the table gives the error pattern e and the corrected codeword is c = r ⊕ e. "
-     "The data are its first four bits. Figure 7 shows the whole process for the letter 'A' with one bit "
+     "The data are its first four bits. Figure 9 shows the whole process for the letter 'A' with one bit "
      "flipped on the way.")
 figure("fig_hamming.png", 16.4, "Hamming (7,4) encoding, a single-bit error and its correction for 'A'")
 
@@ -724,7 +786,7 @@ para("At p = 10⁻³ this is 4.2 × 10⁻⁵ instead of 8 × 10⁻³, about 190 
 h("4.4 Framing and On-off Keying", 2)
 para("The bits are sent by **on-off keying (OOK)**: laser on for a 1, off for a 0, each bit lasting "
      "10 ms (100 bit/s). The receiver needs to know where a character starts, so each one is sent as a "
-     "frame (Figure 8):")
+     "frame (Figure 10):")
 bullets(["a **start bit** (light), which the receiver waits for after a dark period;",
          "the **14 code bits**, high-half codeword first;",
          "**3 idle bits** (dark), so the next start bit is always a clear dark-to-light step."])
@@ -751,7 +813,7 @@ para("The rate is limited on purpose: a slow bit rate leaves time for the weak, 
 # ------------------------------------------------------------------ part 5
 
 h("Part 5: Testing", 1)
-para("The link is brought up in stages so that each part is proven before the next is added (Table 11). "
+para("The link is brought up in stages so that each part is proven before the next is added (Table 12). "
      "The wire test replaces the fiber with a resistor divider from D8 to A0, which checks all of the coding "
      "and timing without any optics.")
 table("Test procedure", ["Test", "How", "Expected result"], [
@@ -763,6 +825,7 @@ table("Test procedure", ["Test", "How", "Expected result"], [
     ["2 errors per codeword", "error injection 2, send text", "wrong characters: beyond the code's capability"],
     ["Fiber link", "repeat the tests through the fiber", "same results as the wire link"],
     ["File", "send a .txt file", "the file appears on the PC and can be saved"],
+    ["Camera", "Open camera, hold up a printed page, Capture, Send", "the page's text appears on the LCD and PC"],
 ], [3.4, 5.6, 7.4], size=9.5)
 
 # ------------------------------------------------------------------ conclusion + references
@@ -772,7 +835,9 @@ para("The project builds a complete, if small, optical fiber link. A Morse key o
      "per character, the Hamming (7,4) code of the solved example turns it into two 7-bit codewords, and "
      "the bits are sent as 10 ms pulses of 650 nm laser light through a 1 m OM3 multimode patch cord with SC "
      "connectors. A silicon phototransistor and an ATmega328P recover the bits, correct one error per "
-     "codeword with the syndrome table and show the result on an LCD and a PC.")
+     "codeword with the syndrome table and show the result on an LCD and a PC. With an open-source OCR "
+     "library, the PC can also read a printed page through the laptop camera and send its text over the "
+     "same link.")
 para("Multimode OM3 fiber was the right channel: with NA = 0.2 and a 50 µm core it accepts the light of a "
      "hand-aligned laser module, while its fiber loss (≈ 0.007 dB) and dispersion (picoseconds) are "
      "negligible over 1 m. The real limit of the link is coupling the light into and out of the core, which "
@@ -793,7 +858,17 @@ refs = ["G. Keiser, Optical Fiber Communications, 5th ed., New York, NY, USA: Mc
         "Communications-3 course notes, \"Lecture 8: Channel coding - linear block codes and Hamming codes,\" "
         "Modern Academy for Engineering and Technology, 2026.",
         "International Morse code, Recommendation ITU-R M.1677-1, International Telecommunication Union, 2009.",
-        "ATmega328P datasheet, Microchip Technology Inc."]
+        "ATmega328P datasheet, Microchip Technology Inc.",
+        "RapidAI, \"RapidOCR: OCR toolbox based on ONNXRuntime, OpenVINO and PaddlePaddle,\" "
+        "https://github.com/RapidAI/RapidOCR.",
+        "Y. Du et al., \"PP-OCR: A practical ultra lightweight OCR system,\" arXiv:2009.09941, 2020.",
+        "M. Liao, Z. Wan, C. Yao, K. Chen and X. Bai, \"Real-time scene text detection with differentiable "
+        "binarization,\" in Proc. AAAI Conference on Artificial Intelligence, 2020.",
+        "B. Shi, X. Bai and C. Yao, \"An end-to-end trainable neural network for image-based sequence "
+        "recognition and its application to scene text recognition,\" IEEE Trans. Pattern Analysis and "
+        "Machine Intelligence, vol. 39, no. 11, pp. 2298-2304, 2017.",
+        "A. Graves, S. Fernández, F. Gomez and J. Schmidhuber, \"Connectionist temporal classification: "
+        "labelling unsegmented sequence data with recurrent neural networks,\" in Proc. ICML, 2006."]
 for i, r in enumerate(refs, 1):
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.LEFT

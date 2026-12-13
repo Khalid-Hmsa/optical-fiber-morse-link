@@ -9,7 +9,8 @@ LCD and PC.**
 
 - **Morse** is keyed live on a push button and sent as Morse (the dots and dashes themselves); the
   receiver turns it into a letter.
-- **Text** (typed, or a whole `.txt` file) is sent as ASCII.
+- **Text** (typed, a whole `.txt` file, or read from a printed page with the **laptop camera**) is
+  sent as ASCII.
 - The top bit of each byte tells the receiver which one it is.
 - Every byte becomes two 7-bit Hamming codewords, so one wrong bit per codeword is corrected. The
   transmitter can flip 1 or 2 bits on purpose to show what the code can and cannot fix.
@@ -42,12 +43,14 @@ Technology, 2026.
 2. **Run the control panel:**
    ```
    pip install pyserial
+   pip install opencv-python rapidocr    # only for the camera feature
    python software/fiber_gui.py          # real boards
    python software/fiber_gui.py --demo   # no hardware, both boards simulated
    ```
 3. **Align:** press *Laser ON* on the transmitter side and *Start alignment* on the receiver side,
    adjust until the light bar peaks, stop, then press *Use suggested* to set the threshold.
-4. **Send:** type text, pick a `.txt` file, or switch on *Morse mode* and key on the button.
+4. **Send:** type text, pick a `.txt` file, press *Open camera* and capture a printed page, or switch
+   on *Morse mode* and key on the button.
 
 Without the PC app, both boards also work from any serial monitor at 57600 baud
 (TX: `/on`, `/off`, `/err 0|1|2`, any text; RX: `/align`, `/th <n>`, `/clear`).
@@ -63,6 +66,35 @@ Without the PC app, both boards also work from any serial monitor at 57600 baud
 
 Full details: [docs/02_PROTOCOL_SPEC.md](docs/02_PROTOCOL_SPEC.md) and the report.
 
+## Reading text from the laptop camera
+
+*Open camera* in the control panel shows the live camera. Press *Capture*, and the photo's text is
+read with optical character recognition (OCR). You can edit it, then *Send* puts it over the link
+exactly like a `.txt` file (ASCII → Hamming → laser), so the firmware did not change.
+
+The OCR is not written here. It uses [RapidOCR](https://github.com/RapidAI/RapidOCR), which runs
+the PaddleOCR **PP-OCR** models offline on the CPU with onnxruntime, and **OpenCV** for the camera.
+Inside RapidOCR, each photo goes through four steps:
+
+1. **Detection (DBNet):** a neural network gives every pixel a probability of being text. A learned
+   threshold turns that into boxes, one per line of text.
+2. **Crop and straighten:** each box is cut out, rotated level and scaled to a fixed height.
+3. **Direction:** a small classifier flips lines that are upside down.
+4. **Recognition (CRNN/SVTR + CTC):** the line is read left to right as narrow columns. Each column
+   gets a probability for every character or a "blank", and CTC decoding merges the repeats and
+   drops the blanks (`HH-EE-LL-LL-O` → `HELLO`). Each line also gets a confidence score.
+
+It takes about 2 s per photo on the project laptop (4 s the first time, while the models load).
+Large, dark printed text in good light works best, and it does poorly on handwriting. This was tested
+with the real camera and simulated boards, but not yet over the real fiber.
+
+<p align="center">
+  <img src="docs/report/figures/fig_ocr_pipeline.png" width="900" alt="Camera to OCR to fiber">
+</p>
+<p align="center">
+  <img src="docs/report/figures/fig_camera.png" width="420" alt="Camera window">
+</p>
+
 ## Hardware
 
 - **TX:** Arduino Uno; KY-008 650 nm laser on D8; push button D2 → GND.
@@ -75,7 +107,7 @@ Full details: [docs/02_PROTOCOL_SPEC.md](docs/02_PROTOCOL_SPEC.md) and the repor
 
 | File | What's in it |
 |---|---|
-| [docs/report/Optical_Fiber_Link_Report.pdf](docs/report/Optical_Fiber_Link_Report.pdf) | **The project report**: fiber theory (NA, modes, why multimode), circuits, protocol, Hamming code, tests |
+| [docs/report/Optical_Fiber_Link_Report.pdf](docs/report/Optical_Fiber_Link_Report.pdf) | **The project report**: fiber theory (NA, modes, why multimode), circuits, camera OCR (Sections 3.4-3.6), protocol, Hamming code, tests |
 | [docs/02_PROTOCOL_SPEC.md](docs/02_PROTOCOL_SPEC.md) | The protocol on one page |
 | [docs/05_BRINGUP_STEPS.md](docs/05_BRINGUP_STEPS.md) | Step-by-step bring-up with wiring diagrams and the wire-link test |
 | [docs/01_SYSTEM_OVERVIEW.md](docs/01_SYSTEM_OVERVIEW.md) | Architecture, layers, limitations |

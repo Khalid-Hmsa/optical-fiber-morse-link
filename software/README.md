@@ -4,6 +4,7 @@
 
 ```
 pip install pyserial
+pip install opencv-python rapidocr   # only for "Open camera"
 python fiber_gui.py            # real boards (Uno = transmitter, CP2102 board = receiver)
 python fiber_gui.py --demo     # no hardware: both boards are simulated
 ```
@@ -11,6 +12,9 @@ python fiber_gui.py --demo     # no hardware: both boards are simulated
 - **Transmitter:** laser on/off, error injection (0 / 1 / 2 bits per codeword), send typed text,
   send a `.txt` file (line breaks are kept), and a Morse mode panel that shows every dot, dash,
   letter and word space you key on the push button.
+- **Open camera:** live laptop camera; *Capture* reads the text in the photo with
+  [RapidOCR](https://github.com/RapidAI/RapidOCR) (offline). You can edit it, then *Send* sends it
+  like a file. See the main README and report Sections 3.4-3.6 for how the OCR works.
 - **Receiver:** the received message (save it as .txt), the last character with its Hamming
   codewords, counters (characters, Morse letters, bits corrected, bit error rate), and alignment
   with a live light bar and one-click threshold.

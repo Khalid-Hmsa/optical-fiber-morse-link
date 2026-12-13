@@ -4,8 +4,9 @@ $docx = Join-Path $dir "Optical_Fiber_Link_Report.docx"
 $pdf = Join-Path $dir "Optical_Fiber_Link_Report.pdf"
 $word = New-Object -ComObject Word.Application
 $word.Visible = $false
+$word.DisplayAlerts = 0                   # no hidden dialogs that would hang the export
 try {
-    $d = $word.Documents.Open($docx)
+    $d = $word.Documents.Open($docx, $false, $false, $false)
     $d.Fields.Update() | Out-Null
     foreach ($t in $d.TablesOfContents) { $t.Update() | Out-Null }
     foreach ($t in $d.TablesOfFigures) { $t.Update() | Out-Null }
