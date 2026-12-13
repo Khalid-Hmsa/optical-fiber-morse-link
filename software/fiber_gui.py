@@ -116,6 +116,138 @@ class Toggle(tk.Canvas):
             self.command(on)
 
 
+class CameraWindow(tk.Toplevel):
+    """Laptop camera -> Capture -> OCR (RapidOCR) -> check/edit the text -> Send over the link.
+
+    pip install opencv-python rapidocr     (https://github.com/RapidAI/RapidOCR)
+    """
+    _ocr = None                                  # loaded once, the first load takes a few seconds
+
+    def __init__(self, app):
+        super().__init__(app, bg=CARD, padx=14, pady=12)
+        self.app = app
+        self.title("Read text from camera")
+        self.cam = None
+        self.frame = None
+        self.frozen = False
+        self.view = tk.Label(self, bg=FIELD, width=80, height=20, fg=MUTED, font=F_BODY,
+                             text="opening camera...")
+        self.view.pack()
+        row = tk.Frame(self, bg=CARD)
+        row.pack(fill="x", pady=8)
+        self.b_cap = FlatButton(row, "Capture", self.capture, "red")
+        self.b_cap.pack(side="left")
+        self.b_retake = FlatButton(row, "Retake", self.retake)
+        self.b_retake.pack(side="left", padx=8)
+        self.b_retake.set_enabled(False)
+        self.status = tk.Label(row, text="", font=F_SMALL, bg=CARD, fg=MUTED)
+        self.status.pack(side="left", padx=6)
+        self.b_send = FlatButton(row, "Send", self.send, "red")
+        self.b_send.pack(side="right")
+        self.b_send.set_enabled(False)
+        tk.Label(self, text="TEXT FOUND (you can edit it before sending)", font=F_SEC, bg=CARD,
+                 fg=MUTED).pack(anchor="w", pady=(4, 4))
+        self.text = textbox(self, 5, F_MONO)
+        self.text.configure(state="normal")
+        self.text.pack(fill="x")
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.after(50, self._open)
+
+    def _open(self):
+        try:
+            import cv2
+            from PIL import Image, ImageTk          # noqa: F401  (checked here, used below)
+        except ImportError:
+            self.view.configure(text="Missing packages:\npip install opencv-python pillow rapidocr")
+            self.b_cap.set_enabled(False)
+            return
+        self.cv2 = cv2
+        self.cam = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+        if not self.cam.isOpened():
+            self.view.configure(text="No camera found (or another program is using it).")
+            self.b_cap.set_enabled(False)
+            return
+        self._tick()
+
+    def _tick(self):
+        if self.cam is None:
+            return
+        if not self.frozen:
+            ok, frame = self.cam.read()
+            if ok:
+                self.frame = frame
+                self._show(frame)
+        self.after(30, self._tick)
+
+    def _show(self, frame):
+        from PIL import Image, ImageTk
+        rgb = self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2RGB)
+        im = Image.fromarray(rgb)
+        im.thumbnail((640, 480))
+        self.photo = ImageTk.PhotoImage(im)
+        self.view.configure(image=self.photo, width=im.width, height=im.height, text="")
+
+    def capture(self):
+        if self.frame is None:
+            return
+        self.frozen = True
+        shot = self.frame.copy()
+        self.b_cap.set_enabled(False)
+        self.b_retake.set_enabled(False)
+        self.status.configure(text="reading text...", fg=AMBER)
+        threading.Thread(target=self._read, args=(shot,), daemon=True).start()
+
+    def _read(self, img):
+        try:
+            if CameraWindow._ocr is None:
+                from rapidocr import RapidOCR
+                CameraWindow._ocr = RapidOCR()
+            res = CameraWindow._ocr(img)
+            lines = list(res.txts or [])
+            err = None
+        except Exception as e:                   # missing package, bad image...
+            lines, err = [], str(e)
+        self.app.ui.put(lambda: self._got(lines, err))
+
+    def _got(self, lines, err):
+        if not self.winfo_exists():
+            return
+        self.b_retake.set_enabled(True)
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", "\n".join(lines))
+        if err:
+            self.status.configure(text="OCR failed: " + err, fg=RED)
+        elif not lines:
+            self.status.configure(text="no text found - try again closer / with more light", fg=AMBER)
+        else:
+            self.status.configure(text="found %d line(s)" % len(lines), fg=GREEN)
+        self.b_send.set_enabled(bool(lines))
+
+    def retake(self):
+        self.frozen = False
+        self.b_cap.set_enabled(True)
+        self.b_send.set_enabled(False)
+        self.status.configure(text="", fg=MUTED)
+
+    def send(self):
+        text = self.text.get("1.0", "end").strip()
+        if not text:
+            return
+        if not self.app.tx.ready or self.app.sending:
+            self.status.configure(text="transmitter not connected (or busy)", fg=RED)
+            return
+        lines = [l.strip() for l in text.split("\n") if l.strip()]
+        self.app._start_job(lines, "camera text")
+        self.close()
+
+    def close(self):
+        if self.cam is not None:
+            self.cam.release()
+            self.cam = None
+        self.app.cam_win = None
+        self.destroy()
+
+
 def card(master, title, accent):
     outer = tk.Frame(master, bg=BORDER)
     inner = tk.Frame(outer, bg=CARD, padx=16, pady=12)
@@ -582,6 +714,12 @@ class App(tk.Tk):
         self.b_send = FlatButton(s, "Send", self.send_typed, "red")
         self.b_send.pack(side="left", padx=(8, 0))
 
+        s = section(c, "Send text from the laptop camera")
+        FlatButton(s, "Open camera", self.open_camera).pack(side="left")
+        tk.Label(s, text="capture a photo of printed text, check it, then send", font=F_SMALL,
+                 bg=CARD, fg=MUTED).pack(side="left", padx=10)
+        self.cam_win = None
+
         s = section(c, "Send a text file")
         self.b_browse = FlatButton(s, "Browse...", self.browse)
         self.b_browse.pack(side="left")
@@ -886,6 +1024,12 @@ class App(tk.Tk):
             self.tx.send(text)
             return
         self._start_job([text], "typed text")
+
+    def open_camera(self):
+        if self.cam_win is not None:
+            self.cam_win.lift()
+            return
+        self.cam_win = CameraWindow(self)
 
     def browse(self):
         p = filedialog.askopenfilename(title="Choose a text file",
